@@ -1,4 +1,4 @@
-# 🐞 Insect Identifier
+🐞 Insect Identifier
 
 A free web app that identifies insects from a photo or short video. It reports the taxonomy (kingdom → phylum → class → order → family → genus → species) **down to the deepest rank it is confident about**, and stops there instead of guessing. If it can't tell the species but is sure of the genus, you get the genus.
 
@@ -14,6 +14,7 @@ It also shows common names (for example, *Leptinotarsa* → Colorado potato beet
 - **Closest candidates** when it isn't confident enough to commit
 - **"Why this result?"**: what defines each group (leg count, antennae, body regions, wings) and how the features you see in your photo compare, with a warning if they fit a spider, centipede or millipede better than an insect
 - **Multi-view analysis**: also examines zoomed-in and mirrored versions of your photo, which helps with small insects in wide shots
+- **Region switching**: pick California, Maryland, Wyoming, a national park, or Everywhere from a dropdown and change it any time
 - **Label lookup** (Debug panel): check whether a genus exists in the model's label set at all
 - Quick links to **BugGuide** (North America only), **iNaturalist** and **GBIF**
 - Runs entirely on your own computer. No photos are sent to any third party and no API keys are needed.
@@ -60,6 +61,7 @@ BIOCLIP_MODEL=v1 python -m streamlit run app.py
 |---|---|
 | `BIOCLIP_MODEL=v1` | Use the smaller original BioCLIP (less memory, lower accuracy) |
 | `INSECTS_ONLY=0` | Don't restrict labels to insects (identify any organism) |
+| `REGIONS_DIR=path` | Folder of region lists (default: `regions/` next to `app.py`) |
 
 ## Using it on your phone
 
@@ -78,12 +80,42 @@ Hosting notes for other options are in `DEPLOY.md`.
 |---|---|
 | `app.py` | The Streamlit user interface |
 | `core.py` | Image preparation and the "stop at the last confident rank" logic |
+| `engine.py` | Model loading and prediction, with switchable regions (shared by the app and the benchmark) |
+| `region.py` | Reads a regional taxon list and turns it into a label filter |
+| `build_region.py` | Builds a region list from iNaturalist (run once per place) |
+| `regions/` | Your region lists; each one appears in the app's Region dropdown |
+| `make_truth_template.py` | Creates the answer sheet for the benchmark |
+| `metrics.py`, `benchmark.py` | Accuracy benchmark on photos with known IDs |
+| `benchmark_template.csv` | Example truth file for the benchmark |
+| `ACCURACY.md` | How to measure and improve accuracy |
 | `features.py` | Diagnostic-feature knowledge base and consistency checks |
 | `common_names.py` | Common-name list |
-| `test_core.py`, `test_features.py` | Tests for the logic that doesn't need the model |
+| `test_core.py`, `test_features.py`, `test_accuracy.py`, `test_regions.py` | Tests for the logic that doesn't need the model |
 | `DEPLOY.md` | Hosting notes |
 
-Run the tests with `python test_core.py` and `python test_features.py`.
+Run the tests with `python test_core.py`, `python test_features.py`, `python test_accuracy.py` and `python test_regions.py` (the last one needs `pandas`, which `pybioclip` installs).
+
+## Measuring accuracy
+
+To find out how well the app works on *your* insects, run the benchmark on photos with confirmed IDs:
+
+```bash
+python make_truth_template.py path/to/photos truth.csv   # then fill in the IDs
+python benchmark.py path/to/photos truth.csv
+```
+
+It reports, for each rank, how often the right answer was first or in the top five, and how often the app is right when it commits at each confidence threshold. See `ACCURACY.md` for a step-by-step walkthrough and for regions.
+
+## Regions
+
+Build a list of insects recorded in a place, then switch between places in the app:
+
+```bash
+python build_region.py "California"
+python build_region.py "Yellowstone National Park" --name yellowstone
+```
+
+The lists are saved in `regions/` and show up in the Region dropdown. Needs internet while building.
 
 ## Extending it
 
@@ -101,7 +133,7 @@ Run the tests with `python test_core.py` and `python test_features.py`.
 
 ## Ideas for future work
 
-Regional label filtering (for example, species recorded in your country), few-shot reference photos for groups the model doesn't know, a field log with location, and an accuracy benchmark on photos with confirmed IDs.
+A saved-finds log with location, ecological and evolutionary facts for each group, a crop tool, multiple photos of one insect, few-shot reference photos for groups the model doesn't know, and a mobile app.
 
 ## Credits
 
