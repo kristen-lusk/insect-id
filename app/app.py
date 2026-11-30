@@ -7,7 +7,9 @@ Run:  python -m streamlit run app.py
 Environment variables (all optional):
   BIOCLIP_MODEL=v1     use the smaller original BioCLIP (less memory)
   INSECTS_ONLY=0       don't restrict labels to insects (identify any organism)
+  REGIONS_DIR=path     folder of region lists (default: regions/ next to app.py)
 """
+import hashlib
 import io
 import os
 import tempfile
@@ -19,42 +21,37 @@ from PIL import Image
 
 from common_names import lay_name
 from core import RANKS, derive_common, make_views, rollup, walk
+from region import parse_region_text
 from features import KB, PAIR_LABELS, REGION_LABELS, WING_LABELS, check_taxon, suggest_other_groups
 
 try:
-    from bioclip import Rank, TreeOfLifeClassifier
+    import engine
 except ImportError:
     st.error("pybioclip is not installed. Run: pip install -r requirements.txt")
     st.stop()
 
 MODEL_CHOICE = os.environ.get("BIOCLIP_MODEL", "v2").lower()
 INSECTS_ONLY = os.environ.get("INSECTS_ONLY", "1") != "0"
+REGIONS_DIR = os.environ.get("REGIONS_DIR") or os.path.join(os.path.dirname(os.path.abspath(__file__)), "regions")
+EVERYWHERE = "Everywhere (all insects)"
+UPLOAD_OWN = "Upload my own list..."
 
 
-@st.cache_resource(show_spinner="Loading model and label set (first run takes a few minutes)...")
-def load_classifier():
-    if MODEL_CHOICE == "v1":
-        try:
-            from bioclip import BIOCLIP_V1_MODEL_STR
-        except ImportError:
-            raise RuntimeError("Old pybioclip installed. Run: pip install -U pybioclip")
-        clf = TreeOfLifeClassifier(model_str=BIOCLIP_V1_MODEL_STR)
-    else:
-        clf = TreeOfLifeClassifier()  # BioCLIP 2 by default in current pybioclip
-
-    n_labels = len(clf.txt_names)
-    if INSECTS_ONLY:
-        # The model can then only choose between insects, which removes a lot
-        # of look-alike confusion.
-        keep = clf.create_taxa_filter(Rank.CLASS, ["Insecta"])
-        clf.apply_filter(keep)
-        n_labels = int(sum(keep))
-    return clf, n_labels
+@st.cache_resource(show_spinner="Loading model and label set (first run takes several minutes)...")
+def load_identifier():
+    return engine.Identifier(MODEL_CHOICE, INSECTS_ONLY)
 
 
-@st.cache_resource(show_spinner="Reading the model's label list...")
-def label_table(_clf):
-    return _clf.get_label_data()
+def list_regions():
+    """{display name: file path} for every list in the regions folder."""
+    if not os.path.isdir(REGIONS_DIR):
+        return {}
+    found = {}
+    for fn in sorted(os.listdir(REGIONS_DIR)):
+        stem, ext = os.path.splitext(fn)
+        if ext.lower() in (".txt", ".csv", ".tsv"):
+            found[stem.replace("_", " ")] = os.path.join(REGIONS_DIR, fn)
+    return found
 
 
 def video_frames(data: bytes, suffix: str, every_n_seconds=1.0, max_frames=8):
@@ -95,6 +92,30 @@ with st.sidebar:
     st.caption(f"Model: {'BioCLIP (v1)' if MODEL_CHOICE == 'v1' else 'BioCLIP 2'}")
     st.caption("Label set: insects only." if INSECTS_ONLY else "Label set: all organisms.")
 
+    regions = list_regions()
+    region_choice = st.selectbox(
+        "Region", [EVERYWHERE] + list(regions) + [UPLOAD_OWN],
+        help="Limits the answer to insects recorded in that place. Switch any time; "
+             "use Everywhere if the insect might be far from where you are.")
+    region_tokens, region_key = None, None
+    if region_choice in regions:
+        path = regions[region_choice]
+        with open(path, encoding="utf-8-sig") as f:
+            region_tokens = parse_region_text(f.read())
+        region_key = f"{path}:{os.path.getmtime(path)}"
+    elif region_choice == UPLOAD_OWN:
+        up = st.file_uploader("Region list (.txt or .csv)", type=["txt", "csv", "tsv"], key="region_upload")
+        if up:
+            text = up.getvalue().decode("utf-8-sig", errors="replace")
+            region_tokens = parse_region_text(text)
+            region_key = "upload-" + hashlib.md5(text.encode()).hexdigest()
+    if not regions:
+        st.caption("No region lists yet. Build one with build_region.py (see ACCURACY.md).")
+    if region_choice != EVERYWHERE and not region_tokens:
+        if region_choice != UPLOAD_OWN:
+            st.warning("That list has no names in it; using Everywhere.")
+        region_tokens, region_key = None, None
+
 uploaded = st.file_uploader("Image or video",
                             type=["jpg", "jpeg", "png", "webp", "mp4", "mov", "avi", "mkv"])
 
@@ -112,10 +133,14 @@ if uploaded:
     else:
         st.image(Image.open(io.BytesIO(data)), use_container_width=True)
 
-    clf, n_labels = load_classifier()
+    try:
+        ident = load_identifier()
+    except Exception as e:
+        st.error(f"Could not load the model: {e}")
+        st.stop()
 
     # Run the model only when the upload or the multi-view setting changes
-    pred_key = (upload_id, multi)
+    pred_key = (upload_id, multi, region_key)
     if st.session_state.get("pred_key") != pred_key:
         if is_video:
             frames = video_frames(data, os.path.splitext(uploaded.name)[1])
@@ -125,13 +150,24 @@ if uploaded:
             views = [v for f in frames for _, v in make_views(f, multi=False)]
         else:
             views = [v for _, v in make_views(Image.open(io.BytesIO(data)), multi=multi)]
+        region_warning = None
         with st.spinner("Identifying..."):
-            species_preds = clf.predict(views, Rank.SPECIES, k=200)
-        st.session_state.update(pred_key=pred_key, n_views=len(views),
+            try:
+                species_preds, rinfo = ident.predict(views, region_tokens, region_key)
+            except ValueError as e:
+                region_warning = f"{e} Showing results for all insects instead."
+                species_preds, rinfo = ident.predict(views, None, None)
+        st.session_state.update(pred_key=pred_key, n_views=len(views), rinfo=rinfo,
+                                region_warning=region_warning,
                                 totals=rollup(species_preds, n_views=len(views)),
                                 common=derive_common(species_preds))
 
     totals = st.session_state.totals
+    rinfo = st.session_state.get("rinfo", {"n_labels": None, "region": None})
+    if st.session_state.get("region_warning"):
+        st.warning(st.session_state.region_warning)
+    elif rinfo["region"]:
+        st.caption(f"Region: {region_choice}. {rinfo['region']}.")
     common = st.session_state.get("common", {})
 
     def pretty(rank, name):
@@ -228,7 +264,9 @@ if uploaded:
 
     # ------------------------------ debug ------------------------------
     with st.expander("Debug: model details"):
-        st.caption(f"{n_labels:,} species in the active label set · {st.session_state.n_views} view(s) analyzed")
+        n_labels = rinfo["n_labels"]
+        st.caption(f"{n_labels:,} species in the active label set" if n_labels else "Full label set (no filter)")
+        st.caption(f"{st.session_state.n_views} view(s) analyzed")
         for rank in RANKS:
             top = sorted(totals[rank].items(), key=lambda kv: -kv[1])[:3]
             st.write(f"**{rank}**: " + ", ".join(f"{lin[-1]} ({s:.0%})" for lin, s in top))
@@ -237,8 +275,8 @@ if uploaded:
         genus_q = st.text_input("Genus to look up", placeholder="Microctenochira")
         if genus_q:
             try:
-                df = label_table(clf)
-                hit = df[df["genus"].str.lower() == genus_q.strip().lower()]
+                df = ident.df      # the model's complete label table, ignoring region and insect filters
+                hit = df[df[ident.genus_col].str.lower() == genus_q.strip().lower()]
                 if hit.empty:
                     st.error(f"'{genus_q}' is NOT in the model's label set.")
                 else:
