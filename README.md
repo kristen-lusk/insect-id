@@ -1,4 +1,4 @@
-🐞 Insect Identifier
+# 🐞 Insect Identifier
 
 A free web app that identifies insects from a photo or short video. It reports the taxonomy (kingdom → phylum → class → order → family → genus → species) **down to the deepest rank it is confident about**, and stops there instead of guessing. If it can't tell the species but is sure of the genus, you get the genus.
 
@@ -35,7 +35,7 @@ The identification uses [BioCLIP](https://github.com/Imageomics/bioclip), an ope
 Python 3.10 to 3.12 is recommended.
 
 ```bash
-git clone https://github.com/YOUR_USERNAME/insect-id.git
+git clone https://github.com/kristen-lusk/insect-id.git
 cd insect-id
 python3 -m venv .venv
 source .venv/bin/activate
@@ -90,6 +90,7 @@ Hosting notes for other options are in `DEPLOY.md`.
 | `ACCURACY.md` | How to measure and improve accuracy |
 | `features.py` | Diagnostic-feature knowledge base and consistency checks |
 | `common_names.py` | Common-name list |
+| `taxonomy_notes.py` | Notes where classifications differ between sources (shown in the app) |
 | `test_core.py`, `test_features.py`, `test_accuracy.py`, `test_regions.py` | Tests for the logic that doesn't need the model |
 | `DEPLOY.md` | Hosting notes |
 
