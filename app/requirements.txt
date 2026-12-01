@@ -1,4 +1,0 @@
-streamlit
-pybioclip
-opencv-python-headless
-pillow
